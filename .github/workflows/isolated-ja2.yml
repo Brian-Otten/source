@@ -1,0 +1,81 @@
+name: JA2 isolated Windows build
+run-name: ${{ github.event.head_commit.message }}
+
+on:
+  push:
+    branches: [ja2-ci]
+
+permissions:
+  contents: read
+
+jobs:
+  verify:
+    if: github.repository == 'Brian-Otten/source' && !github.event.deleted
+    runs-on: windows-latest
+    timeout-minutes: 90
+    env:
+      SCCACHE_DISABLE: '1'
+      CCACHE_DISABLE: '1'
+      CTEST_PARALLEL_LEVEL: '1'
+    steps:
+      - name: Read the request from the triggering commit
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          path: request
+          persist-credentials: false
+          sparse-checkout-cone-mode: false
+          sparse-checkout: |
+            /.github/ja2-request.json
+            /.github/scripts/verify-ja2.ps1
+
+      - name: Validate the source and full revision
+        id: request
+        shell: pwsh
+        run: |
+          $req = Get-Content -Raw request/.github/ja2-request.json | ConvertFrom-Json
+          if ($req.repository -isnot [string] -or $req.repository -cnotin '1dot13/source','Brian-Otten/source') { throw 'Unexpected repository' }
+          if ($req.revision -isnot [string] -or $req.revision -cnotmatch '\A[0-9a-f]{40}\z') { throw 'Expected a full commit ID' }
+          "repository=$($req.repository)" >> $env:GITHUB_OUTPUT
+          "revision=$($req.revision)" >> $env:GITHUB_OUTPUT
+          New-Item -ItemType Directory logs | Out-Null
+          "Source $($req.repository) @ $($req.revision)" | Tee-Object logs/revision.txt
+          "Request $env:GITHUB_SHA run $env:GITHUB_RUN_ID attempt $env:GITHUB_RUN_ATTEMPT" >> logs/revision.txt
+          Get-Content logs/revision.txt >> $env:GITHUB_STEP_SUMMARY
+
+      - name: Check out the exact source without game data
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          repository: ${{ steps.request.outputs.repository }}
+          ref: ${{ steps.request.outputs.revision }}
+          path: src
+          fetch-depth: 1
+          persist-credentials: false
+          sparse-checkout-cone-mode: false
+          sparse-checkout: |
+            /*
+            !gamedir/
+            !gamedir-languages/
+
+      - name: Select the x86 MSVC toolchain
+        uses: egor-tensin/vs-shell@3b829f5acc8082151a836f5a3a179f69336ae1f2 # v2
+        with:
+          arch: x86
+
+      - name: Compile JA2, JA2UB and tests, then run CTest
+        shell: pwsh
+        env:
+          REVISION: ${{ steps.request.outputs.revision }}
+        run: ./request/.github/scripts/verify-ja2.ps1
+
+      - name: Keep per-revision evidence
+        if: always() && steps.request.outputs.revision != ''
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: ja2-${{ steps.request.outputs.revision }}-${{ github.run_id }}-${{ github.run_attempt }}
+          retention-days: 7
+          if-no-files-found: error
+          path: |
+            logs/
+            build/CMakeCache.txt
+            build/compile_commands.json
+            build/Testing/Temporary/LastTest.log
