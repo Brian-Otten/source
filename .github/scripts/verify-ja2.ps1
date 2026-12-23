@@ -42,11 +42,15 @@ cmake -S $src -B $build @options 2>&1 | Tee-Object "$logs/configure.log"
 Assert-BuildPaths
 cmake --build $build --parallel 4 --target JA2 JA2UB ja2_tests 2>&1 | Tee-Object "$logs/build.log"
 ctest --test-dir $build --output-on-failure --no-tests=error --output-junit "$logs/results.xml" 2>&1 | Tee-Object "$logs/ctest.log"
-$summary = Select-String -Path "$logs/ctest.log" -Pattern '^100% tests passed, 0 tests failed out of [1-9]\d*' | Select-Object -Last 1
-if (!$summary) { throw 'Missing passing CTest summary' }
+# CTest's human-readable summary varies between releases.
+[xml]$report = Get-Content -Raw -LiteralPath "$logs/results.xml"
+$count = $report.SelectNodes('//testcase').Count
+if (!$count -or $report.SelectSingleNode('//failure | //error | //skipped')) {
+    throw 'Expected a nonempty JUnit report with every test passing'
+}
 Get-FileHash "$build/bin/JA2.exe","$build/bin/JA2UB.exe","$build/tests/ja2_tests.exe" |
     Select-Object Algorithm,Hash,Path | ConvertTo-Json | Set-Content "$logs/hashes.json"
 Assert-BuildPaths
 Assert-CleanCheckout
-"JA2 and JA2UB built from $sha. $($summary.Line). Verified clean checkout and build paths." |
+"JA2 and JA2UB built from $sha. All $count CTest cases passed. Verified clean checkout and build paths." |
     Tee-Object "$logs/result.txt" >> $env:GITHUB_STEP_SUMMARY
